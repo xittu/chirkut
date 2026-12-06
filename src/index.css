@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #2b1d22;
+    background-color: #fff9fa;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-serif);
+  }
+}
+
+.gingham-canvas,
+.gingham-rose {
+  background-color: #fdf2f5;
+  background-image:
+    linear-gradient(90deg, rgba(238, 198, 210, 0.24) 50%, transparent 50%),
+    linear-gradient(rgba(238, 198, 210, 0.24) 50%, transparent 50%);
+  background-size: 36px 36px;
+}
+
+.gingham-lavender {
+  background-color: #f6f3fd;
+  background-image:
+    linear-gradient(90deg, rgba(206, 192, 240, 0.26) 50%, transparent 50%),
+    linear-gradient(rgba(206, 192, 240, 0.26) 50%, transparent 50%);
+  background-size: 36px 36px;
+}
+
+.gingham-sage {
+  background-color: #f2f7f3;
+  background-image:
+    linear-gradient(90deg, rgba(178, 214, 189, 0.26) 50%, transparent 50%),
+    linear-gradient(rgba(178, 214, 189, 0.26) 50%, transparent 50%);
+  background-size: 36px 36px;
+}
+
+.gingham-gold {
+  background-color: #fdf8ee;
+  background-image:
+    linear-gradient(90deg, rgba(235, 210, 158, 0.26) 50%, transparent 50%),
+    linear-gradient(rgba(235, 210, 158, 0.26) 50%, transparent 50%);
+  background-size: 36px 36px;
+}
+
+.stationery-lines {
+  background-color: #fffdf9;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 31px,
+    rgba(219, 184, 194, 0.35) 31px,
+    rgba(219, 184, 194, 0.35) 32px
+  );
+  line-height: 32px;
+}
+
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-vinyl-spin {
+  animation: vinyl-spin 7s linear infinite;
+}
+
+.vinyl-paused {
+  animation-play-state: paused;
+}
+
+@keyframes gentle-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.animate-gentle-float {
+  animation: gentle-float 3.6s ease-in-out infinite;
+}
+
+@keyframes soft-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+.animate-soft-shake {
+  animation: soft-shake 0.38s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-vinyl-spin,
+  .animate-gentle-float,
+  .animate-soft-shake {
+    animation: none !important;
+  }
+}

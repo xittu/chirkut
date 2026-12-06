@@ -1,0 +1,6 @@
+{
+  "name": "Heartkeep — Secret-Code Digital Gifts & Heart QR Studio",
+  "description": "Create personalized secret-code digital gifts with interactive flowers, spinning vinyl song memories, sealed love letters, and scannable heart QR codes for birthdays, anniversaries, and special moments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
