@@ -68,7 +68,6 @@ export default function App() {
   const [draftGift, setDraftGift] = useState<GiftConfig>(loadSavedDraft);
   const [creatorTab, setCreatorTab] = useState<EditorTab>('lock');
   const [serverSession, setServerSession] = useState<ActiveServerGiftSession | null>(null);
-  const [creatorPassword, setCreatorPassword] = useState('');
 
   useEffect(() => {
     try {
@@ -117,7 +116,6 @@ export default function App() {
     const fresh = createOccasionTemplate(occasion, language);
     setDraftGift(fresh);
     setServerSession(null);
-    setCreatorPassword('');
     try {
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(fresh));
     } catch {
@@ -179,8 +177,6 @@ export default function App() {
       onTabChange={setCreatorTab}
       serverSession={serverSession}
       onServerSessionChange={setServerSession}
-      creatorPassword={creatorPassword}
-      onCreatorPasswordChange={setCreatorPassword}
       onPreviewCurrent={(targetStage) => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         setRoute({ mode: 'preview', stage: targetStage || 'lock' });

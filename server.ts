@@ -52,8 +52,6 @@ interface StoredGiftRecord {
   passcodeHint: string;
   passcodeSalt: string;
   passcodeHash: string;
-  creatorPasswordSalt?: string;
-  creatorPasswordHash?: string;
   creatorTokenHash: string;
   unlockScheduleEnabled: boolean;
   unlockAt?: string;
@@ -244,7 +242,7 @@ function verifyReplyToken(giftId: string, token: string): boolean {
 }
 
 function getCreatorAnchor(record: StoredGiftRecord): string {
-  return (record.creatorPasswordHash || record.creatorTokenHash).slice(0, 16);
+  return (record.passcodeHash || record.creatorTokenHash).slice(0, 16);
 }
 
 function signCreatorSessionToken(giftId: string, anchor: string): string {
@@ -259,7 +257,7 @@ function signCreatorSessionToken(giftId: string, anchor: string): string {
 function verifyCreatorAuth(
   record: StoredGiftRecord,
   bearerToken: string,
-  creatorPassword?: string
+  passcode?: string
 ): boolean {
   if (bearerToken) {
     // Direct initial creator token check
@@ -294,14 +292,8 @@ function verifyCreatorAuth(
     }
   }
 
-  if (
-    creatorPassword &&
-    creatorPassword.length >= 4 &&
-    creatorPassword.length <= 64 &&
-    record.creatorPasswordSalt &&
-    record.creatorPasswordHash
-  ) {
-    return verifySecretHash(creatorPassword, record.creatorPasswordSalt, record.creatorPasswordHash);
+  if (passcode && /^\d{4}$/.test(passcode)) {
+    return verifySecretHash(passcode, record.passcodeSalt, record.passcodeHash);
   }
 
   return false;
@@ -377,8 +369,6 @@ function buildSanitizedGiftFields(
         | 'status'
         | 'passcodeSalt'
         | 'passcodeHash'
-        | 'creatorPasswordSalt'
-        | 'creatorPasswordHash'
         | 'creatorTokenHash'
         | 'replies'
         | 'createdAt'
@@ -552,19 +542,17 @@ function buildSanitizedGiftFields(
   };
 }
 
-function toEditableCreatorGift(record: StoredGiftRecord) {
+function toEditableCreatorGift(record: StoredGiftRecord, verifiedPasscode?: string) {
   const {
     passcodeHash: _ph,
     passcodeSalt: _ps,
-    creatorPasswordHash: _cph,
-    creatorPasswordSalt: _cps,
     creatorTokenHash: _ct,
     replies: _r,
     ...editable
   } = record;
   return {
     ...editable,
-    passcode: '',
+    passcode: verifiedPasscode || '',
   };
 }
 
@@ -680,7 +668,7 @@ async function startServer() {
     }
   });
 
-  // Create a new Temporary ID (either saved as 'draft' or published immediately)
+  // Create a new Temporary ID (saved as 'draft' or published immediately) using the 4-digit PIN
   app.post('/api/gifts', async (req: Request, res: Response) => {
     try {
       const body = req.body as Record<string, unknown>;
@@ -692,25 +680,7 @@ async function startServer() {
       const status: GiftStatus = body.status === 'draft' ? 'draft' : 'published';
       const rawPasscode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
       if (!/^\d{4}$/.test(rawPasscode)) {
-        res.status(400).json({ error: 'Secret code must be exactly 4 digits.' });
-        return;
-      }
-
-      const rawCreatorPassword =
-        typeof body.creatorPassword === 'string' ? body.creatorPassword.trim() : '';
-      if (status === 'draft' && (rawCreatorPassword.length < 4 || rawCreatorPassword.length > 64)) {
-        res.status(400).json({
-          error: 'Please set a password (4–64 characters) to protect and edit your saved draft.',
-        });
-        return;
-      }
-      if (
-        rawCreatorPassword.length > 0 &&
-        (rawCreatorPassword.length < 4 || rawCreatorPassword.length > 64)
-      ) {
-        res.status(400).json({
-          error: 'Creator password must be between 4 and 64 characters.',
-        });
+        res.status(400).json({ error: 'Secret PIN must be exactly 4 digits.' });
         return;
       }
 
@@ -725,13 +695,6 @@ async function startServer() {
       const passcodeSalt = crypto.randomBytes(16).toString('hex');
       const passcodeHash = hashSecret(rawPasscode, passcodeSalt);
 
-      let creatorPasswordSalt: string | undefined;
-      let creatorPasswordHash: string | undefined;
-      if (rawCreatorPassword.length >= 4) {
-        creatorPasswordSalt = crypto.randomBytes(16).toString('hex');
-        creatorPasswordHash = hashSecret(rawCreatorPassword, creatorPasswordSalt);
-      }
-
       const creatorToken = crypto.randomBytes(16).toString('hex');
       const creatorTokenHash = hashToken(creatorToken);
       const createdAt = new Date(nowMs).toISOString();
@@ -743,8 +706,6 @@ async function startServer() {
         ...sanitized.fields,
         passcodeSalt,
         passcodeHash,
-        creatorPasswordSalt,
-        creatorPasswordHash,
         creatorTokenHash,
         replies: [],
         createdAt,
@@ -767,7 +728,6 @@ async function startServer() {
         updatedAt: createdAt,
         expiresAt,
         creatorToken,
-        hasCreatorPassword: Boolean(creatorPasswordHash),
       });
     } catch (err) {
       console.error('Error creating gift:', err);
@@ -775,7 +735,7 @@ async function startServer() {
     }
   });
 
-  // Update an existing draft or published gift (authenticated via creatorToken OR creatorPassword)
+  // Update an existing draft or published gift (authenticated via creatorToken OR the 4-digit PIN)
   app.put('/api/gifts/:id', async (req: Request, res: Response) => {
     const id = req.params.id;
     if (!id || !/^[a-z0-9-]{4,40}$/.test(id)) {
@@ -796,7 +756,7 @@ async function startServer() {
           error: 'This temporary ID expired after 3 days and was automatically deleted.',
         });
       } else {
-        res.status(401).json({ error: 'Invalid temporary ID or password.' });
+        res.status(401).json({ error: 'Invalid temporary ID or secret PIN.' });
       }
       return;
     }
@@ -805,29 +765,19 @@ async function startServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const creatorPassword =
-      typeof body.creatorPassword === 'string' ? body.creatorPassword.trim() : '';
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
 
-    if (!verifyCreatorAuth(existing, bearer, creatorPassword)) {
-      res.status(401).json({ error: 'Invalid temporary ID or password.' });
+    if (!verifyCreatorAuth(existing, bearer, passcode)) {
+      res.status(401).json({ error: 'Invalid temporary ID or secret PIN.' });
       return;
     }
 
-    const rawPasscode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-    if (rawPasscode.length > 0 && !/^\d{4}$/.test(rawPasscode)) {
-      res.status(400).json({ error: 'Secret code must be exactly 4 digits.' });
-      return;
-    }
-
-    const newCreatorPassword =
-      typeof body.newCreatorPassword === 'string' ? body.newCreatorPassword.trim() : '';
-    if (
-      newCreatorPassword.length > 0 &&
-      (newCreatorPassword.length < 4 || newCreatorPassword.length > 64)
-    ) {
-      res.status(400).json({ error: 'Password must be between 4 and 64 characters.' });
-      return;
-    }
+    const newPasscode =
+      typeof body.newPasscode === 'string'
+        ? body.newPasscode.trim()
+        : /^\d{4}$/.test(passcode)
+          ? passcode
+          : '';
 
     const expiresMs = getGiftExpiresMs(existing);
     const sanitized = buildSanitizedGiftFields(body, expiresMs);
@@ -838,18 +788,9 @@ async function startServer() {
 
     let passcodeSalt = existing.passcodeSalt;
     let passcodeHash = existing.passcodeHash;
-    if (rawPasscode.length === 4) {
+    if (/^\d{4}$/.test(newPasscode)) {
       passcodeSalt = crypto.randomBytes(16).toString('hex');
-      passcodeHash = hashSecret(rawPasscode, passcodeSalt);
-    }
-
-    let creatorPasswordSalt = existing.creatorPasswordSalt;
-    let creatorPasswordHash = existing.creatorPasswordHash;
-    const passwordToSet =
-      newCreatorPassword || (!existing.creatorPasswordHash ? creatorPassword : '');
-    if (passwordToSet.length >= 4 && passwordToSet.length <= 64) {
-      creatorPasswordSalt = crypto.randomBytes(16).toString('hex');
-      creatorPasswordHash = hashSecret(passwordToSet, creatorPasswordSalt);
+      passcodeHash = hashSecret(newPasscode, passcodeSalt);
     }
 
     const nextStatus: GiftStatus =
@@ -866,8 +807,6 @@ async function startServer() {
       status: nextStatus,
       passcodeSalt,
       passcodeHash,
-      creatorPasswordSalt,
-      creatorPasswordHash,
       updatedAt,
     };
 
@@ -883,15 +822,14 @@ async function startServer() {
       updatedAt,
       expiresAt: updatedRecord.expiresAt,
       creatorToken: sessionToken,
-      hasCreatorPassword: Boolean(updatedRecord.creatorPasswordHash),
     });
   });
 
-  // Creator Portal: verify Temporary ID + Password to load Draft for editing AND view Replies
+  // Creator Portal: verify Temporary ID + 4-digit PIN to load Draft for editing AND view Replies
   app.post('/api/gifts/:id/creator-access', (req: Request, res: Response) => {
     const id = req.params.id;
     if (!id || !/^[a-z0-9-]{4,40}$/.test(id)) {
-      res.status(401).json({ error: 'Invalid temporary ID or password.' });
+      res.status(401).json({ error: 'Invalid temporary ID or secret PIN.' });
       return;
     }
 
@@ -908,7 +846,7 @@ async function startServer() {
           error: 'This temporary ID expired after 3 days and was automatically deleted.',
         });
       } else {
-        res.status(401).json({ error: 'Invalid temporary ID or password.' });
+        res.status(401).json({ error: 'Invalid temporary ID or secret PIN.' });
       }
       return;
     }
@@ -916,17 +854,17 @@ async function startServer() {
 
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
 
-    if (!verifyCreatorAuth(record, bearer, password)) {
-      res.status(401).json({ error: 'Invalid temporary ID or password.' });
+    if (!verifyCreatorAuth(record, bearer, passcode)) {
+      res.status(401).json({ error: 'Invalid temporary ID or secret PIN.' });
       return;
     }
 
     const sessionToken = signCreatorSessionToken(id, getCreatorAnchor(record));
 
     res.json({
-      gift: toEditableCreatorGift(record),
+      gift: toEditableCreatorGift(record, /^\d{4}$/.test(passcode) ? passcode : undefined),
       status: record.status || 'published',
       createdAt: record.createdAt,
       updatedAt: record.updatedAt || record.createdAt,
@@ -934,7 +872,6 @@ async function startServer() {
       recipientName: record.recipientName,
       replies: Array.isArray(record.replies) ? record.replies : [],
       creatorToken: sessionToken,
-      hasCreatorPassword: Boolean(record.creatorPasswordHash),
     });
   });
 
@@ -1043,8 +980,6 @@ async function startServer() {
     const {
       passcodeHash: _h,
       passcodeSalt: _s,
-      creatorPasswordHash: _cph,
-      creatorPasswordSalt: _cps,
       creatorTokenHash: _ct,
       replies: _rp,
       ...unlocked
@@ -1141,16 +1076,17 @@ async function startServer() {
 
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    const pin =
+      typeof req.body?.passcode === 'string'
+        ? req.body.passcode.trim()
+        : typeof req.body?.password === 'string'
+          ? req.body.password.trim()
+          : '';
 
-    let authorized = verifyCreatorAuth(record, bearer, password);
-    if (!authorized && !record.creatorPasswordHash && /^\d{4}$/.test(passcode)) {
-      authorized = verifySecretHash(passcode, record.passcodeSalt, record.passcodeHash);
-    }
+    const authorized = verifyCreatorAuth(record, bearer, pin);
 
     if (!authorized) {
-      res.status(401).json({ error: 'Invalid temporary ID or password.' });
+      res.status(401).json({ error: 'Invalid temporary ID or 4-digit PIN.' });
       return;
     }
 

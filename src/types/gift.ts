@@ -119,12 +119,11 @@ export interface ActiveServerGiftSession {
   updatedAt: string;
   expiresAt: string;
   creatorToken: string;
-  hasCreatorPassword: boolean;
   hasExistingPasscode?: boolean;
 }
 
 export interface CreatorAccessResponse {
-  gift: Omit<GiftConfig, 'passcode'> & { id: string; passcode: string };
+  gift: GiftConfig;
   status: GiftStatus;
   createdAt: string;
   updatedAt: string;
@@ -132,5 +131,4 @@ export interface CreatorAccessResponse {
   recipientName: string;
   replies: GiftReply[];
   creatorToken: string;
-  hasCreatorPassword: boolean;
 }

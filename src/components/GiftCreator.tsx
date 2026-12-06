@@ -10,7 +10,6 @@ import {
   Copy,
   Disc3,
   Eye,
-  EyeOff,
   Flower2,
   Heart,
   ImagePlus,
@@ -64,8 +63,6 @@ interface GiftCreatorProps {
   onTabChange?: (tab: EditorTab) => void;
   serverSession?: ActiveServerGiftSession | null;
   onServerSessionChange?: (next: ActiveServerGiftSession | null) => void;
-  creatorPassword?: string;
-  onCreatorPasswordChange?: (next: string) => void;
   onPreviewCurrent: (targetStage?: EditorTab) => void;
   onOpenDemo: (demoId: string) => void;
   onOpenGiftById: (giftId: string) => void;
@@ -156,8 +153,6 @@ export function GiftCreator({
   onTabChange,
   serverSession = null,
   onServerSessionChange,
-  creatorPassword = '',
-  onCreatorPasswordChange,
   onPreviewCurrent,
   onOpenDemo,
   onOpenGiftById,
@@ -170,7 +165,6 @@ export function GiftCreator({
     onTabChange?.(next);
   };
   const [showOptionalLockSettings, setShowOptionalLockSettings] = useState(false);
-  const [showCreatorPassword, setShowCreatorPassword] = useState(false);
   const [expandedFlowerId, setExpandedFlowerId] = useState<string | null>(
     gift.flowerNotes[0]?.id || null
   );
@@ -186,21 +180,13 @@ export function GiftCreator({
   );
   const [copiedId, setCopiedId] = useState(false);
 
-  // Save Draft Password & Confirmation Modal
-  const [saveDraftModalOpen, setSaveDraftModalOpen] = useState(false);
-  const [modalDraftPassword, setModalDraftPassword] = useState('');
-  const [modalDraftError, setModalDraftError] = useState<string | null>(null);
+  // Draft Saved Temporary ID Confirmation Modal
   const [draftSavedNoticeOpen, setDraftSavedNoticeOpen] = useState(false);
 
-  // Quick post-publish password setter when user published without setting a creator password
-  const [quickPasswordInput, setQuickPasswordInput] = useState('');
-  const [quickPasswordStatus, setQuickPasswordStatus] = useState<string | null>(null);
-
-  // Creator Portal Modal (Temporary ID + Password -> View Replies & Edit Draft)
+  // Creator Portal Modal (Temporary ID + 4-digit PIN -> View Replies & Edit Draft)
   const [portalModalOpen, setPortalModalOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState('');
-  const [lookupPassword, setLookupPassword] = useState('');
-  const [showLookupPassword, setShowLookupPassword] = useState(false);
+  const [lookupPin, setLookupPin] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [portalResult, setPortalResult] = useState<CreatorAccessResponse | null>(null);
@@ -588,19 +574,16 @@ export function GiftCreator({
     return true;
   };
 
-  const executeSaveOrPublish = async (
-    targetStatus: 'draft' | 'published',
-    explicitPassword?: string
-  ) => {
+  const executeSaveOrPublish = async (targetStatus: 'draft' | 'published') => {
     setPublishError(null);
     if (!validateGiftBasics()) return;
 
-    const effectivePass = (explicitPassword ?? creatorPassword).trim();
-    if (effectivePass.length > 0 && (effectivePass.length < 4 || effectivePass.length > 64)) {
+    const trimmedPasscode = gift.passcode.trim();
+    if (!/^\d{4}$/.test(trimmedPasscode)) {
       setPublishError(
         lang === 'bn'
-          ? 'পাসওয়ার্ডটি কমপক্ষে ৪ অক্ষরের হতে হবে।'
-          : 'Password must be between 4 and 64 characters.'
+          ? 'অনুগ্রহ করে ৪-সংখ্যার গিফট কোড (যেমন: 1402) দিন।'
+          : 'Please enter a 4-digit numeric code (e.g. 1402).'
       );
       setActiveTab('lock');
       return;
@@ -613,7 +596,7 @@ export function GiftCreator({
     }
 
     try {
-      const isExisting = Boolean(serverSession?.id && serverSession?.creatorToken);
+      const isExisting = Boolean(serverSession?.id);
       const endpoint = isExisting
         ? `/api/gifts/${encodeURIComponent(serverSession!.id)}`
         : '/api/gifts';
@@ -626,13 +609,9 @@ export function GiftCreator({
 
       const payload: Record<string, unknown> = {
         ...gift,
+        passcode: trimmedPasscode,
         status: targetStatus,
       };
-      if (!isExisting) {
-        if (effectivePass) payload.creatorPassword = effectivePass;
-      } else if (effectivePass) {
-        payload.newCreatorPassword = effectivePass;
-      }
 
       const res = await fetch(endpoint, {
         method,
@@ -651,14 +630,11 @@ export function GiftCreator({
         updatedAt: data.updatedAt || data.createdAt,
         expiresAt: data.expiresAt,
         creatorToken: data.creatorToken || serverSession?.creatorToken || '',
-        hasCreatorPassword: Boolean(data.hasCreatorPassword),
         hasExistingPasscode: true,
       };
       onServerSessionChange?.(nextSession);
 
       if (targetStatus === 'draft') {
-        setSaveDraftModalOpen(false);
-        setModalDraftPassword('');
         setShowQrView(false);
         setDraftSavedNoticeOpen(true);
       } else {
@@ -672,9 +648,7 @@ export function GiftCreator({
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to save Chirkut.';
       setPublishError(msg);
-      if (saveDraftModalOpen) {
-        setModalDraftError(msg);
-      } else if (window.innerWidth < 1024) {
+      if (window.innerWidth < 1024) {
         document.getElementById('customize')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     } finally {
@@ -685,16 +659,15 @@ export function GiftCreator({
 
   const handleSaveDraftClick = () => {
     setPublishError(null);
-    setModalDraftError(null);
     if (!validateGiftBasics()) return;
 
-    const hasSessionOrPassword =
-      Boolean(serverSession?.hasCreatorPassword && serverSession?.creatorToken) ||
-      creatorPassword.trim().length >= 4;
-
-    if (!hasSessionOrPassword) {
-      setModalDraftPassword(creatorPassword);
-      setSaveDraftModalOpen(true);
+    if (!/^\d{4}$/.test(gift.passcode.trim())) {
+      setPublishError(
+        lang === 'bn'
+          ? 'ড্রাফট সেভ করতে লক স্ক্রিনের ৪-সংখ্যার গিফট কোডটি (যেমন: 1402) দিন।'
+          : 'Enter your 4-digit Gift Unlock Code (e.g. 1402) to save the draft.'
+      );
+      setActiveTab('lock');
       return;
     }
 
@@ -703,51 +676,6 @@ export function GiftCreator({
 
   const handlePublishGift = () => {
     void executeSaveOrPublish('published');
-  };
-
-  const handleQuickSetCreatorPassword = async () => {
-    if (!serverSession?.id || !serverSession?.creatorToken) return;
-    const trimmed = quickPasswordInput.trim();
-    if (trimmed.length < 4 || trimmed.length > 64) {
-      setQuickPasswordStatus(
-        lang === 'bn' ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড দিন।' : 'Enter at least 4 characters.'
-      );
-      return;
-    }
-    setQuickPasswordStatus(lang === 'bn' ? 'সেভ হচ্ছে...' : 'Saving...');
-    try {
-      const res = await fetch(`/api/gifts/${encodeURIComponent(serverSession.id)}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${serverSession.creatorToken}`,
-        },
-        body: JSON.stringify({
-          ...gift,
-          status: serverSession.status,
-          newCreatorPassword: trimmed,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to save password.');
-      }
-      onCreatorPasswordChange?.(trimmed);
-      onServerSessionChange?.({
-        ...serverSession,
-        creatorToken: data.creatorToken || serverSession.creatorToken,
-        hasCreatorPassword: true,
-        updatedAt: data.updatedAt || serverSession.updatedAt,
-      });
-      setQuickPasswordInput('');
-      setQuickPasswordStatus(
-        lang === 'bn' ? 'পাসওয়ার্ড সেভ হয়েছে ✓' : 'Password saved ✓'
-      );
-    } catch (err: unknown) {
-      setQuickPasswordStatus(
-        err instanceof Error ? err.message : 'Could not save password.'
-      );
-    }
   };
 
   const handleCreatorPortalAccess = async (overrideId?: string, useBearer?: boolean) => {
@@ -772,12 +700,12 @@ export function GiftCreator({
       return;
     }
 
-    const secret = lookupPassword.trim();
-    if (!useBearer && secret.length < 4) {
+    const pin = lookupPin.trim();
+    if (!useBearer && !/^\d{4}$/.test(pin)) {
       setLookupError(
         lang === 'bn'
-          ? 'আপনার পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর) লিখুন।'
-          : 'Please enter your password (at least 4 characters).'
+          ? 'আপনার ৪-সংখ্যার গিফট পিনটি লিখুন।'
+          : 'Please enter your 4-digit gift PIN.'
       );
       return;
     }
@@ -795,7 +723,7 @@ export function GiftCreator({
       const res = await fetch(`/api/gifts/${encodeURIComponent(targetId)}/creator-access`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ password: secret }),
+        body: JSON.stringify({ passcode: pin }),
       });
 
       if (res.ok) {
@@ -804,12 +732,12 @@ export function GiftCreator({
         return;
       }
 
-      // Legacy 4-digit PIN fallback for reading replies if gift was published without creator password
-      if (/^\d{4}$/.test(secret) && res.status === 401) {
+      // Fallback for reading replies
+      if (/^\d{4}$/.test(pin)) {
         const legacyRes = await fetch(`/api/gifts/${encodeURIComponent(targetId)}/replies`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ passcode: secret }),
+          body: JSON.stringify({ passcode: pin }),
         });
         const legacyData = await legacyRes.json().catch(() => ({}));
         if (legacyRes.ok) {
@@ -822,8 +750,8 @@ export function GiftCreator({
       throw new Error(
         errData.error ||
           (lang === 'bn'
-            ? 'টেম্পোরারি আইডি বা পাসওয়ার্ড সঠিক নয়।'
-            : 'Invalid temporary ID or password.')
+            ? 'টেম্পোরারি আইডি বা ৪-সংখ্যার পিন সঠিক নয়।'
+            : 'Invalid temporary ID or 4-digit PIN.')
       );
     } catch (err: unknown) {
       setLookupError(err instanceof Error ? err.message : 'Failed to unlock ID.');
@@ -839,19 +767,15 @@ export function GiftCreator({
     onChange({
       ...base,
       ...loaded,
-      passcode: '',
+      passcode: loaded.passcode || lookupPin.trim() || gift.passcode,
     });
-    if (lookupPassword.trim().length >= 4) {
-      onCreatorPasswordChange?.(lookupPassword.trim());
-    }
     onServerSessionChange?.({
-      id: loaded.id,
+      id: loaded.id || lookupInput.trim(),
       status: portalResult.status,
       createdAt: portalResult.createdAt,
       updatedAt: portalResult.updatedAt,
       expiresAt: portalResult.expiresAt,
       creatorToken: portalResult.creatorToken,
-      hasCreatorPassword: portalResult.hasCreatorPassword,
       hasExistingPasscode: true,
     });
     setShowQrView(false);
@@ -1350,9 +1274,9 @@ export function GiftCreator({
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm focus:outline-none focus:border-[#be185d]"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-[#6b4d57] mb-1.5">
-                      {lang === 'bn' ? 'গিফট খোলার ৪-ডিজিট কোড' : '4-Digit Gift Unlock Code'}
+                      {lang === 'bn' ? '৪-সংখ্যার উপহার কোড / পিন' : '4-Digit Gift Unlock PIN'}
                     </label>
                     <input
                       type="text"
@@ -1373,43 +1297,11 @@ export function GiftCreator({
                           : '1402'
                       }
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#6b4d57] mb-1.5">
+                    <p className="text-[11px] text-[#8b5e6b] mt-1.5 leading-relaxed">
                       {lang === 'bn'
-                        ? 'আপনার পাসওয়ার্ড (ড্রাফট এডিট ও রিপ্লাইয়ের জন্য)'
-                        : 'Your Password (To Edit Draft & See Replies)'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showCreatorPassword ? 'text' : 'password'}
-                        maxLength={64}
-                        value={creatorPassword}
-                        onChange={(e) => onCreatorPasswordChange?.(e.target.value)}
-                        className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm focus:outline-none focus:border-[#be185d]"
-                        placeholder={
-                          serverSession?.hasCreatorPassword
-                            ? lang === 'bn'
-                              ? 'আগের পাসওয়ার্ড থাকবে (বদলাতে লিখুন)'
-                              : 'Keep current password (optional)'
-                            : lang === 'bn'
-                              ? 'কমপক্ষে ৪ অক্ষর লিখুন'
-                              : 'Min 4 characters'
-                        }
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowCreatorPassword((v) => !v)}
-                        aria-label="Toggle password visibility"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b5e6b] hover:text-[#2b1d22] cursor-pointer p-1"
-                      >
-                        {showCreatorPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
+                        ? '💡 এই ৪-সংখ্যার পিন দিয়েই উপহার খোলা যাবে, এবং আগামী ৩ দিন এটি ব্যবহার করে আপনার ড্রাফট এডিট ও প্রাপকের পাঠানো রিপ্লাই দেখতে পারবেন।'
+                        : '💡 This 4-digit PIN unlocks the gift and lets you edit your draft or check recipient replies for 3 days.'}
+                    </p>
                   </div>
                 </div>
 
@@ -2485,38 +2377,6 @@ export function GiftCreator({
                   language={lang}
                 />
 
-                {serverSession && !serverSession.hasCreatorPassword && (
-                  <div className="p-3 rounded-2xl bg-[#fff9fa] border border-[#f1dce2] text-left space-y-2">
-                    <p className="text-xs font-semibold text-[#2b1d22]">
-                      {lang === 'bn'
-                        ? 'পরে এডিট ও রিপ্লাই দেখতে একটি পাসওয়ার্ড সেট করুন:'
-                        : 'Set a password to edit or check replies from anywhere:'}
-                    </p>
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        value={quickPasswordInput}
-                        onChange={(e) => setQuickPasswordInput(e.target.value)}
-                        maxLength={64}
-                        placeholder={lang === 'bn' ? 'কমপক্ষে ৪ অক্ষর' : 'Min 4 characters'}
-                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-[#e8cfd6] bg-white text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleQuickSetCreatorPassword()}
-                        style={{ backgroundColor: palette.accentHex }}
-                        className="px-3 py-1.5 rounded-lg text-white text-xs font-medium cursor-pointer shrink-0"
-                      >
-                        {lang === 'bn' ? 'সেভ' : 'Save'}
-                      </button>
-                    </div>
-                    {quickPasswordStatus && (
-                      <p className="text-[11px] font-medium" style={{ color: palette.accentHex }}>
-                        {quickPasswordStatus}
-                      </p>
-                    )}
-                  </div>
-                )}
 
                 <div className="pt-2 border-t border-[#f4e5ea] flex flex-wrap items-center justify-between gap-2">
                   <button
@@ -2560,85 +2420,6 @@ export function GiftCreator({
         </section>
       </main>
 
-      {/* Save Draft Password Prompt Modal */}
-      {saveDraftModalOpen && (
-        <div
-          onClick={() => setSaveDraftModalOpen(false)}
-          className="fixed inset-0 z-50 bg-[#2b1d22]/40 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white border border-[#f1dce2] rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-xl relative space-y-4"
-          >
-            <button
-              type="button"
-              onClick={() => setSaveDraftModalOpen(false)}
-              aria-label="Close save draft modal"
-              className="absolute top-3.5 right-3.5 w-10 h-10 rounded-full flex items-center justify-center text-[#8b5e6b] hover:bg-[#fdf2f5] cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div>
-              <h2 className="font-display text-2xl font-semibold text-[#2b1d22]">
-                {lang === 'bn' ? 'ড্রাফট সেভ করুন' : 'Save Your Draft'}
-              </h2>
-              <p className="text-xs text-[#6b4d57] mt-1 leading-relaxed">
-                {lang === 'bn'
-                  ? 'একটি পাসওয়ার্ড দিন। আমরা আপনাকে একটি টেম্পোরারি ইউনিক আইডি দেবো যা দিয়ে ৩ দিনের মধ্যে যেকোনো সময় ড্রাফটটি এডিট ও রিপ্লাই দেখতে পারবেন।'
-                  : 'Choose a password to protect your draft. You will get a Temporary Unique ID valid for 3 days to edit your draft and view replies anytime.'}
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <input
-                type="password"
-                value={modalDraftPassword}
-                onChange={(e) => {
-                  setModalDraftPassword(e.target.value);
-                  setModalDraftError(null);
-                }}
-                maxLength={64}
-                placeholder={
-                  lang === 'bn' ? 'পাসওয়ার্ড লিখুন (কমপক্ষে ৪ অক্ষর)' : 'Password (min 4 characters)'
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm focus:outline-none focus:border-[#be185d]"
-              />
-
-              {modalDraftError && <p className="text-xs text-rose-700">{modalDraftError}</p>}
-
-              <button
-                type="button"
-                disabled={savingDraft}
-                onClick={() => {
-                  const trimmed = modalDraftPassword.trim();
-                  if (trimmed.length < 4 || trimmed.length > 64) {
-                    setModalDraftError(
-                      lang === 'bn'
-                        ? 'কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড দিন।'
-                        : 'Password must be at least 4 characters.'
-                    );
-                    return;
-                  }
-                  onCreatorPasswordChange?.(trimmed);
-                  void executeSaveOrPublish('draft', trimmed);
-                }}
-                style={{ backgroundColor: palette.accentHex }}
-                className="w-full py-2.5 rounded-xl text-white text-sm font-medium hover:opacity-90 disabled:opacity-60 cursor-pointer min-h-[44px]"
-              >
-                {savingDraft
-                  ? copy.savingDraft
-                  : lang === 'bn'
-                    ? 'সেভ করুন ও টেম্পোরারি আইডি নিন'
-                    : 'Save Draft & Get Temporary ID'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Draft Saved Temporary ID Confirmation Modal */}
       {draftSavedNoticeOpen && serverSession && (
         <div
@@ -2671,38 +2452,61 @@ export function GiftCreator({
               <h2 className="font-display text-2xl font-semibold text-[#2b1d22]">
                 {lang === 'bn' ? 'ড্রাফট সেভ হয়েছে!' : 'Draft Saved!'}
               </h2>
-              <p className="text-xs text-[#6b4d57] mt-1">
+              <p className="text-xs text-[#6b4d57] mt-1 leading-relaxed">
                 {lang === 'bn'
-                  ? 'আপনার টেম্পোরারি ইউনিক আইডি ও পাসওয়ার্ড দিয়ে যেকোনো সময় এটি এডিট করতে পারবেন।'
-                  : 'Use this Temporary Unique ID and your password anytime to edit your draft or view replies.'}
+                  ? 'আপনার টেম্পোরারি ইউনিক আইডি এবং ৪-সংখ্যার গিফট পিন দিয়ে আগামী ৩ দিন যেকোনো সময় এটি এডিট ও রিপ্লাই দেখতে পারবেন।'
+                  : 'Use this Temporary Unique ID and your 4-digit PIN anytime within the next 3 days to edit your draft or view replies.'}
               </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-[#fff9fa] border border-[#ead4db] space-y-2">
-              <p className="text-[11px] font-semibold text-[#8b5e6b]">
-                {lang === 'bn' ? 'আপনার টেম্পোরারি ইউনিক আইডি' : 'Your Temporary Unique ID'}
-              </p>
-              <div className="flex items-center justify-center gap-2">
-                <span className="font-mono text-xl font-bold text-[#2b1d22] tracking-wide">
-                  {serverSession.id}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyTemporaryId(serverSession.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#e8cfd6] text-xs font-medium text-[#2b1d22] hover:bg-[#fdf2f5] cursor-pointer"
-                >
-                  {copiedId ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  {copiedId ? (lang === 'bn' ? 'কপি হয়েছে' : 'Copied') : lang === 'bn' ? 'কপি' : 'Copy'}
-                </button>
+            <div className="p-4 rounded-2xl bg-[#fff9fa] border border-[#ead4db] space-y-3 text-left">
+              <div>
+                <p className="text-[11px] font-semibold text-[#8b5e6b] mb-1">
+                  {lang === 'bn' ? 'আপনার টেম্পোরারি ইউনিক আইডি' : 'Your Temporary Unique ID'}
+                </p>
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-[#e8cfd6]">
+                  <span className="font-mono text-base sm:text-lg font-bold text-[#2b1d22] tracking-wide select-all">
+                    {serverSession.id}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyTemporaryId(serverSession.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#fff0f3] hover:bg-[#ffe4ea] text-xs font-semibold text-[#be185d] cursor-pointer transition-colors shrink-0"
+                  >
+                    {copiedId ? (
+                      <Check className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    {copiedId
+                      ? lang === 'bn'
+                        ? 'কপি হয়েছে ✓'
+                        : 'Copied ✓'
+                      : lang === 'bn'
+                        ? 'আইডি কপি করুন'
+                        : 'Copy ID'}
+                  </button>
+                </div>
               </div>
-              <p className="text-[11px] text-[#6b4d57]">
-                {lang === 'bn'
-                  ? 'নিরাপত্তার জন্য ৩ দিন (৭২ ঘণ্টা) পর স্বয়ংক্রিয়ভাবে মুছে যাবে'
-                  : 'Automatically deletes after 3 days (72 hours)'}
+
+              <div>
+                <p className="text-[11px] font-semibold text-[#8b5e6b] mb-1">
+                  {lang === 'bn' ? 'আপনার ৪-সংখ্যার গিফট পিন' : 'Your 4-Digit Gift PIN'}
+                </p>
+                <div className="p-2.5 rounded-xl bg-white border border-[#e8cfd6] flex items-center justify-between">
+                  <span className="font-mono text-base font-bold text-[#2b1d22] tracking-widest">
+                    {gift.passcode || '1402'}
+                  </span>
+                  <span className="text-[11px] text-[#8b5e6b]">
+                    {lang === 'bn' ? 'উপহার ও ড্রাফট খোলার পিন' : 'Unlock & edit PIN'}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-[#8b5e6b] leading-tight pt-1 border-t border-[#f1dce2]">
+                ⏳ {lang === 'bn'
+                  ? 'নিরাপত্তার জন্য এটি আগামী ৩ দিন (৭২ ঘণ্টা) পর স্বয়ংক্রিয়ভাবে মুছে যাবে।'
+                  : 'Automatically expires after 3 days (72 hours).'}
               </p>
             </div>
 
@@ -2723,14 +2527,14 @@ export function GiftCreator({
                 style={{ backgroundColor: palette.accentHex }}
                 className="py-2.5 rounded-xl text-white text-xs sm:text-sm font-medium hover:opacity-90 cursor-pointer min-h-[44px]"
               >
-                {lang === 'bn' ? 'এখনই QR তৈরি করুন' : 'Publish Heart QR'}
+                {lang === 'bn' ? 'হার্ট QR তৈরি করুন' : 'Publish Heart QR'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Creator Portal Modal (Temporary ID + Password -> Edit Drafts & View Replies) */}
+      {/* Creator Portal Modal (Temporary ID + 4-Digit PIN -> Edit Drafts & View Replies) */}
       {portalModalOpen && (
         <div
           onClick={() => setPortalModalOpen(false)}
@@ -2757,48 +2561,47 @@ export function GiftCreator({
               </h2>
               <p className="text-xs text-[#6b4d57] mt-1">
                 {lang === 'bn'
-                  ? 'আপনার টেম্পোরারি ইউনিক আইডি ও পাসওয়ার্ড দিয়ে সেভ করা ড্রাফট এডিট করুন এবং প্রাপকের রিপ্লাই দেখুন।'
-                  : 'Enter your Temporary ID and password to edit your saved draft or view recipient replies.'}
+                  ? 'আপনার টেম্পোরারি ইউনিক আইডি ও ৪-সংখ্যার গিফট পিন দিয়ে সেভ করা ড্রাফট এডিট করুন এবং প্রাপকের রিপ্লাই দেখুন।'
+                  : 'Enter your Temporary ID and 4-digit Gift PIN to edit your saved draft or view recipient replies.'}
               </p>
             </div>
 
             <div className="space-y-3">
-              <input
-                type="text"
-                value={lookupInput}
-                onChange={(e) => setLookupInput(e.target.value)}
-                placeholder={
-                  lang === 'bn'
-                    ? 'টেম্পোরারি আইডি (যেমন: chk-a1b2c3d4)'
-                    : 'Temporary ID (e.g. chk-a1b2c3d4)'
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm font-mono"
-              />
+              <div>
+                <label className="block text-xs font-semibold text-[#6b4d57] mb-1">
+                  {lang === 'bn' ? 'টেম্পোরারি ইউনিক আইডি' : 'Temporary Unique ID'}
+                </label>
+                <input
+                  type="text"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  placeholder={
+                    lang === 'bn'
+                      ? 'যেমন: chk-a1b2c3d4'
+                      : 'e.g. chk-a1b2c3d4'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm font-mono"
+                />
+              </div>
 
               {!(serverSession?.creatorToken && lookupInput.trim() === serverSession.id) && (
-                <div className="relative">
+                <div>
+                  <label className="block text-xs font-semibold text-[#6b4d57] mb-1">
+                    {lang === 'bn' ? '৪-সংখ্যার উপহার পিন' : '4-Digit Gift PIN'}
+                  </label>
                   <input
-                    type={showLookupPassword ? 'text' : 'password'}
-                    maxLength={64}
-                    value={lookupPassword}
-                    onChange={(e) => setLookupPassword(e.target.value)}
-                    placeholder={
-                      lang === 'bn' ? 'আপনার পাসওয়ার্ড লিখুন' : 'Enter your password'
-                    }
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={lookupPin}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                      setLookupPin(digits);
+                      setLookupError(null);
+                    }}
+                    placeholder={lang === 'bn' ? 'যেমন: 1402' : 'e.g. 1402'}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e8cfd6] bg-[#fffdfd] text-sm font-mono tracking-widest focus:outline-none focus:border-[#be185d]"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowLookupPassword((v) => !v)}
-                    aria-label="Toggle password"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b5e6b] hover:text-[#2b1d22] cursor-pointer p-1"
-                  >
-                    {showLookupPassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
                 </div>
               )}
 
