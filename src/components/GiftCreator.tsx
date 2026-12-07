@@ -145,6 +145,35 @@ function formatRemainingTtl(expiresAt?: string, lang: AppLanguage = 'bn'): strin
   return `${Math.max(1, hours)}h left`;
 }
 
+export const DEFAULT_LIVE_DOMAIN = 'https://chirkut-amber.vercel.app';
+export const FALLBACK_BACKEND_ORIGIN =
+  'https://ais-dev-xxl2md7f6z7yhxucgsahfm-562416474564.europe-west2.run.app';
+
+async function fetchWithFallback(urlPath: string, options?: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(urlPath, options);
+    if (res.status === 404 || res.status === 502 || res.status === 503) {
+      if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
+        const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
+        const fallbackRes = await fetch(fallbackUrl, options).catch(() => null);
+        if (
+          fallbackRes &&
+          (fallbackRes.ok || fallbackRes.status === 401 || fallbackRes.status === 429)
+        ) {
+          return fallbackRes;
+        }
+      }
+    }
+    return res;
+  } catch (err) {
+    if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
+      const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
+      return await fetch(fallbackUrl, options);
+    }
+    throw err;
+  }
+}
+
 export function GiftCreator({
   gift,
   onChange,
@@ -179,6 +208,8 @@ export function GiftCreator({
     Boolean(serverSession && serverSession.status === 'published')
   );
   const [copiedId, setCopiedId] = useState(false);
+  const [customQrDomain, setCustomQrDomain] = useState('');
+  const [showDomainConfig, setShowDomainConfig] = useState(false);
 
   // Draft Saved Temporary ID Confirmation Modal
   const [draftSavedNoticeOpen, setDraftSavedNoticeOpen] = useState(false);
@@ -204,8 +235,8 @@ export function GiftCreator({
       ? serverSession.id
       : null;
 
-  const lang = gift.language || 'en';
-  const copy = UI_COPY[lang];
+  const lang: AppLanguage = gift.language === 'en' ? 'en' : 'bn';
+  const copy = UI_COPY[lang] || UI_COPY.bn;
   const palette = THEME_PALETTES[gift.theme || 'rose'] || THEME_PALETTES.rose;
 
   const handleLanguageChange = (nextLang: AppLanguage) => {
@@ -354,7 +385,7 @@ export function GiftCreator({
       const qs = new URLSearchParams({ title });
       if (artist) qs.set('artist', artist);
 
-      const res = await fetch(`/api/lyrics/lookup?${qs.toString()}`);
+      const res = await fetchWithFallback(`/api/lyrics/lookup?${qs.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !Array.isArray(data.lyrics) || data.lyrics.length === 0) {
         setLyricsStatus((prev) => ({
@@ -613,7 +644,7 @@ export function GiftCreator({
         status: targetStatus,
       };
 
-      const res = await fetch(endpoint, {
+      const res = await fetchWithFallback(endpoint, {
         method,
         headers,
         body: JSON.stringify(payload),
@@ -720,11 +751,14 @@ export function GiftCreator({
         headers.Authorization = `Bearer ${serverSession.creatorToken}`;
       }
 
-      const res = await fetch(`/api/gifts/${encodeURIComponent(targetId)}/creator-access`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ passcode: pin }),
-      });
+      const res = await fetchWithFallback(
+        `/api/gifts/${encodeURIComponent(targetId)}/creator-access`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ passcode: pin }),
+        }
+      );
 
       if (res.ok) {
         const data = (await res.json()) as CreatorAccessResponse;
@@ -734,11 +768,14 @@ export function GiftCreator({
 
       // Fallback for reading replies
       if (/^\d{4}$/.test(pin)) {
-        const legacyRes = await fetch(`/api/gifts/${encodeURIComponent(targetId)}/replies`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ passcode: pin }),
-        });
+        const legacyRes = await fetchWithFallback(
+          `/api/gifts/${encodeURIComponent(targetId)}/replies`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ passcode: pin }),
+          }
+        );
         const legacyData = await legacyRes.json().catch(() => ({}));
         if (legacyRes.ok) {
           setRepliesOnlyResult(legacyData);
@@ -786,8 +823,12 @@ export function GiftCreator({
     }, 80);
   };
 
+  const activeLiveDomain = customQrDomain.trim()
+    ? customQrDomain.trim().replace(/\/+$/, '')
+    : DEFAULT_LIVE_DOMAIN;
+
   const shareUrl = publishedId
-    ? `${window.location.origin}/?gift=${encodeURIComponent(publishedId)}`
+    ? `${activeLiveDomain}/?gift=${encodeURIComponent(publishedId)}`
     : '';
 
   const currentTabIndex = TAB_ORDER.indexOf(activeTab);
@@ -1830,7 +1871,7 @@ export function GiftCreator({
 
                         <textarea
                           rows={3}
-                          value={track.lyrics.join('\n')}
+                          value={Array.isArray(track.lyrics) ? track.lyrics.join('\n') : ''}
                           onChange={(e) => {
                             const lines = e.target.value.split('\n').slice(0, 16);
                             onChange({
@@ -2362,6 +2403,92 @@ export function GiftCreator({
                       {copiedId ? (lang === 'bn' ? 'কপিড' : 'Copied') : lang === 'bn' ? 'কপি' : 'Copy'}
                     </button>
                   </div>
+
+                  {/* Live site link display */}
+                  <div className="mt-2.5 p-3 rounded-2xl bg-[#fff9fa] border border-[#ead4db] text-left space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#8b5e6b]">
+                        {lang === 'bn' ? 'আপনার লাইভ চিঠি ও গিফট লিংক:' : 'Your Live Gift Link:'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowDomainConfig((v) => !v)}
+                        className="text-[10px] text-[#be185d] hover:underline cursor-pointer"
+                      >
+                        {showDomainConfig
+                          ? lang === 'bn'
+                            ? 'ডোমেইন বন্ধ'
+                            : 'Close'
+                          : lang === 'bn'
+                            ? 'ডোমেইন পরিবর্তন'
+                            : 'Edit Domain'}
+                      </button>
+                    </div>
+
+                    {showDomainConfig && (
+                      <div className="p-2 rounded-xl bg-white border border-[#e8cfd6] space-y-1.5">
+                        <label className="block text-[10px] text-[#6b4d57]">
+                          {lang === 'bn'
+                            ? 'কিউআর কোডে যুক্ত হওয়ার ওয়েবসাইট ডোমেইন:'
+                            : 'Domain embedded in QR code:'}
+                        </label>
+                        <input
+                          type="url"
+                          value={customQrDomain}
+                          onChange={(e) => setCustomQrDomain(e.target.value)}
+                          placeholder="https://chirkut-amber.vercel.app"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#e8cfd6] text-xs font-mono"
+                        />
+                        <div className="flex gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setCustomQrDomain(DEFAULT_LIVE_DOMAIN)}
+                            className="px-2 py-0.5 rounded bg-[#fdf2f5] text-[10px] font-medium text-[#be185d] hover:bg-[#fae5ec]"
+                          >
+                            chirkut-amber.vercel.app
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCustomQrDomain(window.location.origin)}
+                            className="px-2 py-0.5 rounded bg-gray-100 text-[10px] font-medium text-gray-700 hover:bg-gray-200"
+                          >
+                            {lang === 'bn' ? 'এই ব্রাউজার হোস্ট' : 'Current Host'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-[#e8cfd6]">
+                      <span className="font-mono text-xs font-semibold text-[#2b1d22] truncate select-all">
+                        {shareUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyTemporaryId(shareUrl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#fff0f3] hover:bg-[#ffe4ea] text-xs font-semibold text-[#be185d] shrink-0 cursor-pointer"
+                      >
+                        {copiedId ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedId
+                          ? lang === 'bn'
+                            ? 'কপি হয়েছে'
+                            : 'Copied'
+                          : lang === 'bn'
+                            ? 'লিংক কপি'
+                            : 'Copy'}
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-[#8b5e6b] leading-tight">
+                      {lang === 'bn'
+                        ? '📱 ফোনে কিউআর কোড স্ক্যান করলে সরাসরি আপনার সাইটে (chirkut-amber.vercel.app) এই ইউনিক আইডির চিঠি ও উপহার খুলবে।'
+                        : '📱 Scanning with a phone opens this unique letter on your site (chirkut-amber.vercel.app).'}
+                    </p>
+                  </div>
+
                   <p className="text-[11px] text-[#8b5e6b] mt-1">
                     {lang === 'bn'
                       ? 'এই টেম্পোরারি আইডিটি ৩ দিন (৭২ ঘণ্টা) পর স্বয়ংক্রিয়ভাবে মুছে যাবে'
@@ -2500,6 +2627,37 @@ export function GiftCreator({
                   <span className="text-[11px] text-[#8b5e6b]">
                     {lang === 'bn' ? 'উপহার ও ড্রাফট খোলার পিন' : 'Unlock & edit PIN'}
                   </span>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[11px] font-semibold text-[#8b5e6b] mb-1">
+                  {lang === 'bn' ? 'আপনার সাইটে লাইভ চিঠি লিংক' : 'Live Letter Link on Your Site'}
+                </p>
+                <div className="flex items-center justify-between gap-1.5 p-2 rounded-xl bg-white border border-[#e8cfd6]">
+                  <span className="font-mono text-xs font-semibold text-[#2b1d22] truncate select-all">
+                    {`${activeLiveDomain}/?gift=${serverSession.id}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyTemporaryId(`${activeLiveDomain}/?gift=${serverSession.id}`)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#fff0f3] hover:bg-[#ffe4ea] text-xs font-semibold text-[#be185d] shrink-0 cursor-pointer"
+                  >
+                    {copiedId ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedId
+                      ? lang === 'bn'
+                        ? 'কপি হয়েছে'
+                        : 'Copied'
+                      : lang === 'bn'
+                        ? 'লিংক কপি'
+                        : 'Copy'}
+                  </button>
                 </div>
               </div>
 

@@ -81,6 +81,34 @@ function computeRemainingParts(targetIso?: string) {
   return { totalMs: diff, days, hours, mins, secs };
 }
 
+const FALLBACK_BACKEND_ORIGIN =
+  'https://ais-dev-xxl2md7f6z7yhxucgsahfm-562416474564.europe-west2.run.app';
+
+async function fetchGiftApi(urlPath: string, options?: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(urlPath, options);
+    if (res.status === 404 || res.status === 502 || res.status === 503) {
+      if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
+        const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
+        const fallbackRes = await fetch(fallbackUrl, options).catch(() => null);
+        if (
+          fallbackRes &&
+          (fallbackRes.ok || fallbackRes.status === 401 || fallbackRes.status === 429)
+        ) {
+          return fallbackRes;
+        }
+      }
+    }
+    return res;
+  } catch (err) {
+    if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
+      const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
+      return await fetch(fallbackUrl, options);
+    }
+    throw err;
+  }
+}
+
 export function GiftExperience({
   giftId,
   previewGift,
@@ -194,7 +222,7 @@ export function GiftExperience({
       return;
     }
 
-    fetch(`/api/gifts/${encodeURIComponent(giftId)}`)
+    fetchGiftApi(`/api/gifts/${encodeURIComponent(giftId)}`)
       .then(async (res) => {
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -298,7 +326,7 @@ export function GiftExperience({
         return;
       }
 
-      const res = await fetch(`/api/gifts/${encodeURIComponent(giftId)}/unlock`, {
+      const res = await fetchGiftApi(`/api/gifts/${encodeURIComponent(giftId)}/unlock`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: codeToCheck }),
@@ -485,7 +513,7 @@ export function GiftExperience({
         return;
       }
 
-      const res = await fetch(`/api/gifts/${encodeURIComponent(unlockedGift.id)}/reply`, {
+      const res = await fetchGiftApi(`/api/gifts/${encodeURIComponent(unlockedGift.id)}/reply`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -510,19 +538,20 @@ export function GiftExperience({
   };
 
   const activeLyric = useMemo(() => {
-    if (!currentTrack || currentTrack.lyrics.length === 0) {
+    const lines = Array.isArray(currentTrack?.lyrics) ? currentTrack.lyrics : [];
+    if (!currentTrack || lines.length === 0) {
       return 'Stars will rise under the diamonds';
     }
     const progressRatio = durationSec > 0 ? (currentSec % durationSec) / durationSec : 0;
     const idx = Math.min(
-      currentTrack.lyrics.length - 1,
-      Math.floor(progressRatio * currentTrack.lyrics.length)
+      lines.length - 1,
+      Math.floor(progressRatio * lines.length)
     );
-    return currentTrack.lyrics[idx];
+    return lines[idx];
   }, [currentTrack, currentSec, durationSec]);
 
   const palette = THEME_PALETTES[lockMeta?.theme || 'rose'] || THEME_PALETTES.rose;
-  const copy = UI_COPY[lang];
+  const copy = UI_COPY[lang] || UI_COPY.bn;
 
   if (loading) {
     return (

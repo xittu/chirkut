@@ -3,14 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import type {
   ActiveServerGiftSession,
   AppLanguage,
   GiftConfig,
   GiftOccasion,
+  GiftTheme,
 } from './types/gift';
-import { DEMO_GIFTS, createOccasionTemplate } from './data/presets';
+import { DEMO_GIFTS, THEME_PALETTES, createOccasionTemplate } from './data/presets';
 import { GiftCreator } from './components/GiftCreator';
 import type { EditorTab } from './components/GiftCreator';
 import { GiftExperience } from './components/GiftExperience';
@@ -18,6 +20,60 @@ import type { ExperienceStage } from './components/GiftExperience';
 
 const DRAFT_STORAGE_KEY = 'chirkut_draft_v1';
 const LEGACY_DRAFT_STORAGE_KEY = 'heartkeep_draft_v2';
+const VALID_OCCASIONS = new Set<GiftOccasion>([
+  'birthday',
+  'anniversary',
+  'love',
+  'wedding',
+  'custom',
+]);
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen gingham-canvas flex items-center justify-center p-6">
+          <div className="bg-white border border-[#f1dce2] rounded-3xl p-8 max-w-md w-full text-center space-y-4 shadow-sm">
+            <h1 className="font-display text-2xl font-semibold text-[#2b1d22]">
+              চিরকুট রিসেট প্রয়োজন
+            </h1>
+            <p className="text-sm text-[#6b4d57]">
+              পুরোনো ড্রাফট ডেটার কারণে পেজ লোড হতে সমস্যা হয়েছে। নিচের বাটনে ক্লিক করে ঠিক করে নিন।
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+                  window.localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
+                } catch {
+                  // Ignore
+                }
+                window.location.href = '/';
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#be185d] text-white text-sm font-medium hover:opacity-90 cursor-pointer"
+            >
+              রিলোড করুন
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type AppRoute =
   | { mode: 'creator' }
@@ -44,12 +100,43 @@ function loadSavedDraft(): GiftConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<GiftConfig>;
       if (parsed && typeof parsed.passcode === 'string' && Array.isArray(parsed.flowerNotes)) {
-        const base = createOccasionTemplate(parsed.occasion || 'birthday', parsed.language || 'bn');
+        const occasion: GiftOccasion =
+          parsed.occasion && VALID_OCCASIONS.has(parsed.occasion)
+            ? parsed.occasion
+            : 'birthday';
+        const language: AppLanguage = parsed.language === 'en' ? 'en' : 'bn';
+        const base = createOccasionTemplate(occasion, language);
+        const theme: GiftTheme =
+          parsed.theme && parsed.theme in THEME_PALETTES ? parsed.theme : base.theme;
+        const safeTracks =
+          Array.isArray(parsed.tracks) && parsed.tracks.length > 0
+            ? parsed.tracks.map((tr, i) => ({
+                ...base.tracks[0],
+                ...tr,
+                id: tr?.id || `t${i + 1}`,
+                title: typeof tr?.title === 'string' ? tr.title : base.tracks[0].title,
+                artist: typeof tr?.artist === 'string' ? tr.artist : base.tracks[0].artist,
+                coverUrl: typeof tr?.coverUrl === 'string' && tr.coverUrl ? tr.coverUrl : base.photoOneUrl,
+                lyrics: Array.isArray(tr?.lyrics) ? tr.lyrics.filter((l) => typeof l === 'string') : [],
+              }))
+            : base.tracks;
+        const safeFlowers = parsed.flowerNotes
+          .filter((fl) => fl && typeof fl === 'object')
+          .map((fl, i) => ({
+            id: fl.id || `f${i + 1}`,
+            message: typeof fl.message === 'string' ? fl.message : '',
+            subtext: typeof fl.subtext === 'string' ? fl.subtext : '',
+            sticker: fl.sticker || 'heart',
+            voiceNoteDataUrl: fl.voiceNoteDataUrl,
+          }));
         return {
           ...base,
           ...parsed,
-          theme: parsed.theme || base.theme,
-          language: parsed.language || base.language,
+          occasion,
+          theme,
+          language,
+          flowerNotes: safeFlowers.length > 0 ? safeFlowers : base.flowerNotes,
+          tracks: safeTracks,
           unlockScheduleEnabled: Boolean(parsed.unlockScheduleEnabled),
           unlockScheduleNote: parsed.unlockScheduleNote || base.unlockScheduleNote,
           albumTitle: parsed.albumTitle || base.albumTitle,
@@ -64,6 +151,14 @@ function loadSavedDraft(): GiftConfig {
 }
 
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppContent />
+    </AppErrorBoundary>
+  );
+}
+
+function AppContent() {
   const [route, setRoute] = useState<AppRoute>(parseInitialRoute);
   const [draftGift, setDraftGift] = useState<GiftConfig>(loadSavedDraft);
   const [creatorTab, setCreatorTab] = useState<EditorTab>('lock');
