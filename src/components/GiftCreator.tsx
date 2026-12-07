@@ -49,6 +49,7 @@ import {
   createOccasionTemplate,
 } from '../data/presets';
 import { compressImageFile, readAudioFileAsDataUrl } from '../utils/imageCompress';
+import { accessCreatorPortal, lookupLyrics, saveOrPublishGift } from '../utils/giftApi';
 import { HeartQRCode } from './HeartQRCode';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 
@@ -146,33 +147,6 @@ function formatRemainingTtl(expiresAt?: string, lang: AppLanguage = 'bn'): strin
 }
 
 export const DEFAULT_LIVE_DOMAIN = 'https://chirkut-amber.vercel.app';
-export const FALLBACK_BACKEND_ORIGIN =
-  'https://ais-dev-xxl2md7f6z7yhxucgsahfm-562416474564.europe-west2.run.app';
-
-async function fetchWithFallback(urlPath: string, options?: RequestInit): Promise<Response> {
-  try {
-    const res = await fetch(urlPath, options);
-    if (res.status === 404 || res.status === 502 || res.status === 503) {
-      if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
-        const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
-        const fallbackRes = await fetch(fallbackUrl, options).catch(() => null);
-        if (
-          fallbackRes &&
-          (fallbackRes.ok || fallbackRes.status === 401 || fallbackRes.status === 429)
-        ) {
-          return fallbackRes;
-        }
-      }
-    }
-    return res;
-  } catch (err) {
-    if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
-      const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
-      return await fetch(fallbackUrl, options);
-    }
-    throw err;
-  }
-}
 
 export function GiftCreator({
   gift,
@@ -382,12 +356,8 @@ export function GiftCreator({
     }));
 
     try {
-      const qs = new URLSearchParams({ title });
-      if (artist) qs.set('artist', artist);
-
-      const res = await fetchWithFallback(`/api/lyrics/lookup?${qs.toString()}`);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !Array.isArray(data.lyrics) || data.lyrics.length === 0) {
+      const data = await lookupLyrics(title, artist);
+      if (!data.found || !Array.isArray(data.lyrics) || data.lyrics.length === 0) {
         setLyricsStatus((prev) => ({
           ...prev,
           [trackId]:
@@ -398,17 +368,18 @@ export function GiftCreator({
         return;
       }
 
+      const fetchedArtist =
+        typeof data.artistName === 'string' ? data.artistName.trim() : '';
       const latest = giftRef.current;
       const updatedTracks = latest.tracks.map((t) => {
         if (t.id !== trackId) return t;
         const shouldFillArtist =
           (!t.artist.trim() || GENERIC_ARTISTS.has(t.artist.trim())) &&
-          typeof data.artistName === 'string' &&
-          data.artistName.trim().length > 0;
+          fetchedArtist.length > 0;
         return {
           ...t,
-          artist: shouldFillArtist ? data.artistName.trim().slice(0, 80) : t.artist,
-          lyrics: (data.lyrics as string[]).slice(0, 16),
+          artist: shouldFillArtist ? fetchedArtist.slice(0, 80) : t.artist,
+          lyrics: data.lyrics!.slice(0, 16),
         };
       });
 
@@ -420,8 +391,8 @@ export function GiftCreator({
         ...prev,
         [trackId]:
           lang === 'bn'
-            ? `${data.lyrics.length} লাইনের লিরিক্স যুক্ত হয়েছে ✓`
-            : `Added ${data.lyrics.length} lyric lines ✓`,
+            ? `${data.lyrics!.length} লাইনের লিরিক্স যুক্ত হয়েছে ✓`
+            : `Added ${data.lyrics!.length} lyric lines ✓`,
       }));
     } catch {
       setLyricsStatus((prev) => ({
@@ -609,8 +580,11 @@ export function GiftCreator({
     setPublishError(null);
     if (!validateGiftBasics()) return;
 
+    const isUpdatingWithToken = Boolean(
+      serverSession?.id && serverSession?.creatorToken && serverSession?.hasExistingPasscode
+    );
     const trimmedPasscode = gift.passcode.trim();
-    if (!/^\d{4}$/.test(trimmedPasscode)) {
+    if (!isUpdatingWithToken && !/^\d{4}$/.test(trimmedPasscode)) {
       setPublishError(
         lang === 'bn'
           ? 'অনুগ্রহ করে ৪-সংখ্যার গিফট কোড (যেমন: 1402) দিন।'
@@ -627,43 +601,18 @@ export function GiftCreator({
     }
 
     try {
-      const isExisting = Boolean(serverSession?.id);
-      const endpoint = isExisting
-        ? `/api/gifts/${encodeURIComponent(serverSession!.id)}`
-        : '/api/gifts';
-      const method = isExisting ? 'PUT' : 'POST';
-
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (isExisting && serverSession?.creatorToken) {
-        headers.Authorization = `Bearer ${serverSession.creatorToken}`;
-      }
-
-      const payload: Record<string, unknown> = {
-        ...gift,
-        passcode: trimmedPasscode,
+      const nextSession = await saveOrPublishGift({
+        id: serverSession?.id,
+        creatorToken: serverSession?.creatorToken,
+        gift,
         status: targetStatus,
-      };
-
-      const res = await fetchWithFallback(endpoint, {
-        method,
-        headers,
-        body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.id) {
-        throw new Error(data.error || 'Could not save your Chirkut right now.');
-      }
 
-      const nextSession: ActiveServerGiftSession = {
-        id: data.id,
-        status: data.status || targetStatus,
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt || data.createdAt,
-        expiresAt: data.expiresAt,
-        creatorToken: data.creatorToken || serverSession?.creatorToken || '',
+      onServerSessionChange?.({
+        ...nextSession,
+        creatorToken: nextSession.creatorToken || serverSession?.creatorToken || '',
         hasExistingPasscode: true,
-      };
-      onServerSessionChange?.(nextSession);
+      });
 
       if (targetStatus === 'draft') {
         setShowQrView(false);
@@ -692,7 +641,10 @@ export function GiftCreator({
     setPublishError(null);
     if (!validateGiftBasics()) return;
 
-    if (!/^\d{4}$/.test(gift.passcode.trim())) {
+    const isUpdatingWithToken = Boolean(
+      serverSession?.id && serverSession?.creatorToken && serverSession?.hasExistingPasscode
+    );
+    if (!isUpdatingWithToken && !/^\d{4}$/.test(gift.passcode.trim())) {
       setPublishError(
         lang === 'bn'
           ? 'ড্রাফট সেভ করতে লক স্ক্রিনের ৪-সংখ্যার গিফট কোডটি (যেমন: 1402) দিন।'
@@ -746,52 +698,19 @@ export function GiftCreator({
     setRepliesOnlyResult(null);
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (useBearer && serverSession?.creatorToken) {
-        headers.Authorization = `Bearer ${serverSession.creatorToken}`;
-      }
-
-      const res = await fetchWithFallback(
-        `/api/gifts/${encodeURIComponent(targetId)}/creator-access`,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ passcode: pin }),
-        }
-      );
-
-      if (res.ok) {
-        const data = (await res.json()) as CreatorAccessResponse;
-        setPortalResult(data);
-        return;
-      }
-
-      // Fallback for reading replies
-      if (/^\d{4}$/.test(pin)) {
-        const legacyRes = await fetchWithFallback(
-          `/api/gifts/${encodeURIComponent(targetId)}/replies`,
-          {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ passcode: pin }),
-          }
-        );
-        const legacyData = await legacyRes.json().catch(() => ({}));
-        if (legacyRes.ok) {
-          setRepliesOnlyResult(legacyData);
-          return;
-        }
-      }
-
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(
-        errData.error ||
-          (lang === 'bn'
-            ? 'টেম্পোরারি আইডি বা ৪-সংখ্যার পিন সঠিক নয়।'
-            : 'Invalid temporary ID or 4-digit PIN.')
-      );
+      const data = await accessCreatorPortal(targetId, {
+        creatorToken: useBearer ? serverSession?.creatorToken : undefined,
+        passcode: pin,
+      });
+      setPortalResult(data);
     } catch (err: unknown) {
-      setLookupError(err instanceof Error ? err.message : 'Failed to unlock ID.');
+      setLookupError(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'টেম্পোরারি আইডি বা ৪-সংখ্যার পিন সঠিক নয়।'
+            : 'Invalid temporary ID or 4-digit PIN.'
+      );
     } finally {
       setLookupLoading(false);
     }

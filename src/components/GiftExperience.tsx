@@ -35,6 +35,7 @@ import {
   UI_COPY,
 } from '../data/presets';
 import { MelodySynthEngine, playSoftChime } from '../utils/musicPlayer';
+import { getPublicGiftLockMeta, submitGiftReply, unlockGiftWithPin } from '../utils/giftApi';
 import { HeartEnvelopeSvg } from './GiftIllustrations';
 
 export type ExperienceStage = 'lock' | 'hub' | 'flowers' | 'vinyl' | 'memories' | 'letter';
@@ -79,34 +80,6 @@ function computeRemainingParts(targetIso?: string) {
   const mins = Math.floor((totalSec % 3600) / 60);
   const secs = totalSec % 60;
   return { totalMs: diff, days, hours, mins, secs };
-}
-
-const FALLBACK_BACKEND_ORIGIN =
-  'https://ais-dev-xxl2md7f6z7yhxucgsahfm-562416474564.europe-west2.run.app';
-
-async function fetchGiftApi(urlPath: string, options?: RequestInit): Promise<Response> {
-  try {
-    const res = await fetch(urlPath, options);
-    if (res.status === 404 || res.status === 502 || res.status === 503) {
-      if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
-        const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
-        const fallbackRes = await fetch(fallbackUrl, options).catch(() => null);
-        if (
-          fallbackRes &&
-          (fallbackRes.ok || fallbackRes.status === 401 || fallbackRes.status === 429)
-        ) {
-          return fallbackRes;
-        }
-      }
-    }
-    return res;
-  } catch (err) {
-    if (typeof window !== 'undefined' && !window.location.hostname.includes('run.app')) {
-      const fallbackUrl = `${FALLBACK_BACKEND_ORIGIN}${urlPath.startsWith('/') ? '' : '/'}${urlPath}`;
-      return await fetch(fallbackUrl, options);
-    }
-    throw err;
-  }
 }
 
 export function GiftExperience({
@@ -222,14 +195,7 @@ export function GiftExperience({
       return;
     }
 
-    fetchGiftApi(`/api/gifts/${encodeURIComponent(giftId)}`)
-      .then(async (res) => {
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || 'This gift link could not be found.');
-        }
-        return (await res.json()) as PublicGiftLockMetadata;
-      })
+    getPublicGiftLockMeta(giftId)
       .then((meta) => {
         if (active) {
           setLockMeta(meta);
@@ -237,9 +203,11 @@ export function GiftExperience({
           setLoading(false);
         }
       })
-      .catch((err: Error) => {
+      .catch((err: unknown) => {
         if (active) {
-          setLoadError(err.message);
+          setLoadError(
+            err instanceof Error ? err.message : 'This gift link could not be found.'
+          );
           setLoading(false);
         }
       });
@@ -326,29 +294,18 @@ export function GiftExperience({
         return;
       }
 
-      const res = await fetchGiftApi(`/api/gifts/${encodeURIComponent(giftId)}/unlock`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: codeToCheck }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        triggerWrongPin(
-          data.error ||
-            (lang === 'bn'
-              ? 'কোডটি সঠিক নয়। আবার চেষ্টা করুন।'
-              : 'Wrong secret code. Try again.')
-        );
-        return;
-      }
-
-      const data = (await res.json()) as UnlockedGiftData;
+      const data = await unlockGiftWithPin(giftId, codeToCheck);
       playSoftChime('unlock');
       setUnlockedGift(data);
       setStage('hub');
-    } catch {
-      triggerWrongPin('Could not verify code right now. Please try again.');
+    } catch (err: unknown) {
+      triggerWrongPin(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'কোডটি সঠিক নয়। আবার চেষ্টা করুন।'
+            : 'Could not verify code right now. Please try again.'
+      );
     } finally {
       setUnlocking(false);
     }
@@ -513,21 +470,12 @@ export function GiftExperience({
         return;
       }
 
-      const res = await fetchGiftApi(`/api/gifts/${encodeURIComponent(unlockedGift.id)}/reply`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${unlockedGift.replyToken}`,
-        },
-        body: JSON.stringify({
-          reaction: replyReaction,
-          message: trimmed,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Could not send reply.');
-      }
+      await submitGiftReply(
+        unlockedGift.id,
+        unlockedGift.replyToken,
+        replyReaction,
+        trimmed
+      );
       playSoftChime('unlock');
       setReplySent(true);
     } catch (err: unknown) {
